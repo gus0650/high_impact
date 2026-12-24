@@ -397,9 +397,6 @@ uint32_t platform_store_userdata(const char *name, void *bytes, int32_t len) {
 	}
 
 #elif defined(RENDER_SDL) // ---------------------------------------------------
-	// Creates an SDL_Renderer for render_sdl.c, which gets it through
-	// platform_get_sdl_renderer(). The renderer needs SDL 2.0.18+ for
-	// SDL_RenderGeometry and support for render target textures.
 	#define PLATFORM_WINDOW_FLAGS 0
 	static SDL_Renderer *renderer;
 
