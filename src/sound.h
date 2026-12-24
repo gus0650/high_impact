@@ -52,7 +52,9 @@ void sound_set_global_volume(float volume);
 // Periodically called by the platform to mix playing nodes into output buffer
 void sound_mix_stereo(float *dest_samples, uint32_t dest_len);
 
-// Load a sound source from a QOA file. Calling this function multiple times with
+// Load a sound source from a QOA file, or from an XM module (FastTracker 2,
+// file name ending in .xm; played with jar_xm and rendered in small blocks
+// while it plays). Calling this function multiple times with
 // the same path will return the same, cached sound source,
 sound_source_t *sound_source(char *path);
 

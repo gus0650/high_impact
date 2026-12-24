@@ -11,9 +11,16 @@
 #define PL_SYNTH_IMPLEMENTATION
 #include "../libs/pl_synth.h"
 
+#define JAR_XM_IMPLEMENTATION
+#include "../libs/jar_xm.h"
+
+// XM modules are rendered in blocks of this many samples while they play
+#define XM_FRAME_LEN 2048
+
 typedef enum {
 	SOUND_TYPE_PCM = 1,
 	SOUND_TYPE_QOA = 2,
+	SOUND_TYPE_XM = 3,
 } sound_source_type_t;
 
 typedef struct {
@@ -24,6 +31,16 @@ typedef struct {
 	int16_t *pcm_buffer;
 } sound_source_qoa_t;
 
+typedef struct {
+	jar_xm_context_t *ctx;
+	uint8_t *data;
+	uint32_t data_len;
+	uint32_t pcm_buffer_start;  // first sample in pcm_buffer
+	uint32_t next_start;        // first sample the context renders next
+	int16_t *pcm_buffer;        // XM_FRAME_LEN stereo samples
+	float *render_buffer;       // XM_FRAME_LEN stereo samples, jar_xm output
+} sound_source_xm_t;
+
 struct sound_source_t {
 	sound_source_type_t type;
 	uint32_t channels;
@@ -32,6 +49,7 @@ struct sound_source_t {
 	union {
 		int16_t *pcm_samples;
 		sound_source_qoa_t *qoa;
+		sound_source_xm_t *xm;
 	};
 };
 
@@ -98,6 +116,13 @@ void sound_reset(sound_mark_t mark) {
 			node->is_looping  = false;
 		}
 	}
+	// XM contexts are allocated by jar_xm itself
+	for (uint32_t i = mark.index; i < sources_len; i++) {
+		if (sources[i].type == SOUND_TYPE_XM && sources[i].xm->ctx) {
+			jar_xm_free_context(sources[i].xm->ctx);
+			sources[i].xm->ctx = NULL;
+		}
+	}
 	sources_len = mark.index;
 }
 
@@ -125,6 +150,38 @@ float sound_global_volume(void) {
 
 void sound_set_global_volume(float volume) {
 	global_volume = clamp(volume, 0, 1);
+}
+
+// Makes the XM source's pcm_buffer hold the block containing source_index.
+// Modules can only be rendered from the start onwards, so jumping back (e.g.
+// when looping) restarts the module, and jumping ahead renders the skipped
+// blocks.
+static void sound_xm_render_block(sound_source_t *source, uint32_t source_index) {
+	sound_source_xm_t *xm = source->xm;
+	uint32_t block_start = (source_index / XM_FRAME_LEN) * XM_FRAME_LEN;
+
+	if (!xm->ctx || block_start < xm->pcm_buffer_start) {
+		if (xm->ctx) {
+			jar_xm_free_context(xm->ctx);
+			xm->ctx = NULL;
+		}
+		if (jar_xm_create_context_safe(&xm->ctx, (const char *)xm->data, xm->data_len, source->samplerate) != 0) {
+			xm->ctx = NULL;
+			memset(xm->pcm_buffer, 0, XM_FRAME_LEN * 2 * sizeof(int16_t));
+			return;
+		}
+		jar_xm_set_max_loop_count(xm->ctx, 1);
+		xm->next_start = 0;
+	}
+
+	while (xm->next_start <= block_start) {
+		jar_xm_generate_samples(xm->ctx, xm->render_buffer, XM_FRAME_LEN);
+		xm->pcm_buffer_start = xm->next_start;
+		xm->next_start += XM_FRAME_LEN;
+	}
+	for (uint32_t i = 0; i < XM_FRAME_LEN * 2; i++) {
+		xm->pcm_buffer[i] = clamp(xm->render_buffer[i], -1, 1) * 32767;
+	}
 }
 
 void sound_mix_stereo(float *dest_samples, uint32_t dest_len) {
@@ -157,6 +214,9 @@ void sound_mix_stereo(float *dest_samples, uint32_t dest_len) {
 				qoa = source->qoa;
 				src_samples = source->qoa->pcm_buffer;
 			}
+			else if (source->type == SOUND_TYPE_XM) {
+				src_samples = source->xm->pcm_buffer;
+			}
 
 			int c = source->channels == 2 ? 1 : 0;
 
@@ -183,6 +243,16 @@ void sound_mix_stereo(float *dest_samples, uint32_t dest_len) {
 					}
 					source_index -= qoa->pcm_buffer_start;
 				}
+				else if (source->type == SOUND_TYPE_XM) {
+					sound_source_xm_t *xm = source->xm;
+					if (
+						source_index < xm->pcm_buffer_start ||
+						source_index >= xm->pcm_buffer_start + XM_FRAME_LEN
+					) {
+						sound_xm_render_block(source, source_index);
+					}
+					source_index -= xm->pcm_buffer_start;
+				}
 				
 				dest_samples[di+0] += src_samples[(source_index << c) + 0] * vol_left;
 				dest_samples[di+1] += src_samples[(source_index << c) + c] * vol_right;
@@ -207,6 +277,47 @@ void sound_mix_stereo(float *dest_samples, uint32_t dest_len) {
 
 // sound_source ------------------------------------------------------------------
 
+static bool str_ends_with(const char *s, const char *suffix) {
+	size_t ls = strlen(s), lx = strlen(suffix);
+	return ls >= lx && strcmp(s + ls - lx, suffix) == 0;
+}
+
+// XM modules (FastTracker 2) via jar_xm; they are streamed: rendered in
+// blocks of XM_FRAME_LEN samples while they play.
+static sound_source_t *sound_source_xm_from_data(char *path, uint8_t *data, uint32_t file_size) {
+	sound_source_t *source = &sources[sources_len];
+	uint32_t samplerate = (uint32_t)(1.0 / inv_out_samplerate + 0.5);
+
+	// Song length: render through the module once with a temporary context
+	jar_xm_context_t *ctx;
+	error_if(
+		jar_xm_create_context_safe(&ctx, (const char *)data, file_size, samplerate) != 0,
+		"Failed to load XM module %s", path
+	);
+	uint64_t len = jar_xm_get_remaining_samples(ctx);
+	jar_xm_free_context(ctx);
+	error_if(len == 0 || len > UINT32_MAX, "XM module %s has no usable length", path);
+
+	source->type = SOUND_TYPE_XM;
+	source->channels = 2;
+	source->len = (uint32_t)len;
+	source->samplerate = samplerate;
+	source->xm = bump_alloc(sizeof(sound_source_xm_t));
+	source->xm->data = bump_from_temp(data, 0, file_size);
+	source->xm->data_len = file_size;
+	source->xm->ctx = NULL;
+	source->xm->pcm_buffer = bump_alloc(XM_FRAME_LEN * 2 * sizeof(int16_t));
+	source->xm->render_buffer = bump_alloc(XM_FRAME_LEN * 2 * sizeof(float));
+	source->xm->pcm_buffer_start = 0;
+	source->xm->next_start = 0;
+	sound_xm_render_block(source, 0);
+
+	source_paths[sources_len] = bump_alloc(strlen(path)+1);
+	strcpy(source_paths[sources_len], path);
+	sources_len++;
+	return source;
+}
+
 sound_source_t *sound_source(char *path) {
 	for (uint32_t i = 0; i < sources_len; i++) {
 		if (str_equals(path, source_paths[i])) {
@@ -220,6 +331,10 @@ sound_source_t *sound_source(char *path) {
 	uint32_t file_size;
 	uint8_t *data = platform_load_asset(path, &file_size);
 	error_if(data == NULL, "Failed to load sound %s", path);
+
+	if (str_ends_with(path, ".xm")) {
+		return sound_source_xm_from_data(path, data, file_size);
+	}
 
 	qoa_desc desc;
 	uint32_t read_pos = qoa_decode_header(data, file_size, &desc);
