@@ -8,10 +8,19 @@
 // Requires SDL 2.0.18 or newer (SDL_RenderGeometry) and the SDL platform
 // (platform_sdl.c built with -DRENDER_SDL).
 //
-// Like the GL renderer, all textures live in one big atlas texture. This lets
-// a whole frame be drawn with very few SDL_RenderGeometry calls; a batch is
-// only flushed when the blend mode changes, the buffer is full, or at the end
+// Like the GL renderer, all textures live in one big atlas texture (with the
+// same packing code). This lets a whole frame be drawn with very few
+// SDL_RenderGeometry calls; a batch is only flushed when the blend mode
+// changes, the buffer is full, a texture is created or updated, or at the end
 // of the frame.
+//
+// Blend modes map to SDL's built-in modes, which match the GL blend funcs:
+//   RENDER_BLEND_NORMAL  -> SDL_BLENDMODE_BLEND (src * a + dst * (1-a))
+//   RENDER_BLEND_LIGHTER -> SDL_BLENDMODE_ADD   (src * a + dst)
+//
+// The frame is drawn into a target texture of the logical screen size (as
+// computed by render_resize()), which is then copied to the window, centered.
+// All textures use nearest-neighbour sampling.
 //
 // Not supported: post effects (RENDER_POST_CRT needs a shader); calls to
 // render_set_post_effect() are accepted and ignored.
@@ -68,8 +77,6 @@ static uint32_t quad_buffer_len = 0;
 static void render_flush(void);
 
 static SDL_BlendMode sdl_blend_mode(render_blend_mode_t mode) {
-	// RENDER_BLEND_NORMAL:  src * a + dst * (1-a)  (same as the GL renderer)
-	// RENDER_BLEND_LIGHTER: src * a + dst          (same as the GL renderer)
 	return mode == RENDER_BLEND_LIGHTER ? SDL_BLENDMODE_ADD : SDL_BLENDMODE_BLEND;
 }
 
