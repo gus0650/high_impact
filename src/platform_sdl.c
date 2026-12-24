@@ -396,6 +396,50 @@ uint32_t platform_store_userdata(const char *name, void *bytes, int32_t len) {
 		return screen_size;
 	}
 
+#elif defined(RENDER_SDL) // ---------------------------------------------------
+	#define PLATFORM_WINDOW_FLAGS 0
+	static SDL_Renderer *renderer;
+
+	void platform_video_init(void) {
+		renderer = SDL_CreateRenderer(window, -1,
+			SDL_RENDERER_ACCELERATED | SDL_RENDERER_TARGETTEXTURE |
+			(PLATFORM_VSYNC ? SDL_RENDERER_PRESENTVSYNC : 0)
+		);
+		if (!renderer) {
+			// Fall back to whatever SDL can give us (e.g. the software renderer)
+			renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_TARGETTEXTURE);
+		}
+		error_if(!renderer, "Failed to create SDL_Renderer: %s", SDL_GetError());
+
+		SDL_RendererInfo info;
+		if (SDL_GetRendererInfo(renderer, &info) == 0) {
+			printf("SDL_Renderer backend: %s\n", info.name);
+		}
+	}
+
+	void platform_video_cleanup(void) {
+		SDL_DestroyRenderer(renderer);
+		renderer = NULL;
+	}
+
+	void platform_prepare_frame(void) {
+		// nothing
+	}
+
+	void platform_end_frame(void) {
+		SDL_RenderPresent(renderer);
+	}
+
+	vec2i_t platform_screen_size(void) {
+		int width, height;
+		SDL_GetRendererOutputSize(renderer, &width, &height);
+		return vec2i(width, height);
+	}
+
+	void *platform_get_sdl_renderer(void) {
+		return renderer;
+	}
+
 #else
 	#error "Unsupported renderer for platform SDL"
 #endif

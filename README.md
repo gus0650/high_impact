@@ -23,8 +23,16 @@ engine. You do not call high_impact, high_impact _calls you_.
 
 Games made with high_impact can be compiled for Linux, macOS, Windows (through 
 the usual hoops) and for the web with WASM. There are currently two "platform 
-backends": SDL2 & Sokol and two different renderers: OpenGL and a rudimentary 
-software renderer.
+backends": SDL2 & Sokol and several renderers: OpenGL, Metal (macOS), a
+rudimentary software renderer and an SDL_Renderer backend.
+
+The SDL_Renderer backend (`RENDER_SDL`, SDL platform only, needs SDL 2.0.18+)
+draws everything through SDL's own 2D API (`SDL_RenderGeometry`), so a game
+only depends on SDL for graphics and SDL picks the GPU backend. This makes it
+easier to port games to platforms where SDL is available but OpenGL is not.
+Post effects (`RENDER_POST_CRT`) are not supported by this backend. Add
+`-DRENDER_SDL` to your compiler flags to use it, e.g. via a `RENDER=SDL` option
+in your game's Makefile.
 
 Please read the accompanying blog post [Porting my JavaScript Game Engine to 
 C for no reason](https://phoboslab.org/log/2024/08/high_impact) for

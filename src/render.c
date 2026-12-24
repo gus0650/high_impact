@@ -9,8 +9,10 @@
 	#include "render_software.c"
 #elif defined(RENDER_METAL)
 	#include "render_metal.m"
+#elif defined(RENDER_SDL)
+	#include "render_sdl.c"
 #else
-	#error "No renderer specified. #define RENDER_GL or RENDER_SOFTWARE"
+	#error "No renderer specified. #define RENDER_GL, RENDER_SOFTWARE, RENDER_METAL or RENDER_SDL"
 #endif
 
 

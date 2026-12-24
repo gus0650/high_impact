@@ -93,4 +93,9 @@ void platform_set_audio_mix_cb(void (*cb)(float *buffer, uint32_t len));
 	void *platform_get_metal_layer(void);
 #endif
 
+#if defined(RENDER_SDL)
+	// Returns the SDL_Renderer (as void*, so SDL.h isn't needed here)
+	void *platform_get_sdl_renderer(void);
+#endif
+
 #endif
